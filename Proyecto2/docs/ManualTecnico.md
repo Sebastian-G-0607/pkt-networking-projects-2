@@ -1675,7 +1675,124 @@ Se cambió Packet Tracer a Simulation Mode y se filtró por protocolo para obser
 - **EIGRP:** se observaron los paquetes Hello y de actualización entre el hub y los spokes de MoonLink.
 - **BGP:** se observaron los mensajes entre los tres bordes, incluyendo el establecimiento de las sesiones y el intercambio de las rutas de cada sistema autónomo.
 
-## 11. Conclusiones
+## 11. Análisis del tráfico con Wireshark
+
+### 11.1 Entorno de captura
+
+La captura se realizó dentro de una máquina virtual con Lubuntu, con la red en modo NAT, de modo que el tráfico corresponde únicamente al generado por la VM y no por el equipo anfitrión. Se realizó una única captura que contiene los cuatro escenarios solicitados y se guardó como `Proyecto_2/Wireshark/captura_wireshark_202300694.pcapng`.
+
+Comandos utilizados para generar el tráfico:
+
+```
+curl -v http://example.com
+dig @8.8.8.8 google.com
+nslookup google.com 1.1.1.1
+curl -v https://example.com
+ping -c 4 8.8.8.8
+```
+
+![Archivo .pcapng abierto en Wireshark](imagenes/00_archivo_pcapng.png)
+
+
+---
+
+### 11.2 Three-way handshake TCP
+
+Se generó con `curl -v http://example.com` y se filtró con `tcp.port == 80`.
+
+**Lista de paquetes del handshake.** Se observan los tres primeros paquetes de la conexión: `[SYN]` enviado por el cliente, `[SYN, ACK]` enviado por el servidor y `[ACK]` enviado por el cliente. Después aparecen la petición `GET / HTTP/1.1`, la respuesta del servidor y el cierre de la conexión con `FIN`.
+
+**Detalle del paquete SYN.** Se muestran desplegadas todas las capas del paquete:
+- **Ethernet II (capa 2):** MAC de origen y MAC de destino. La MAC de destino corresponde al gateway, porque el servidor está fuera de la red local.
+- **IPv4 (capa 3):** direcciones IP de origen y destino, TTL y el campo de protocolo con valor 6 (TCP).
+- **TCP (capa 4):** puerto de origen efímero, puerto de destino 80, flags con el bit SYN activo, número de secuencia relativo 0 y número de confirmación 0.
+
+**Detalle del paquete SYN-ACK.** El servidor responde con los bits SYN y ACK activos. Su número de confirmación es 1, es decir, el número de secuencia del cliente más uno, y elige su propio número de secuencia inicial.
+
+**Detalle del paquete ACK.** El cliente confirma con el bit ACK activo. Su número de secuencia es 1 y su número de confirmación es el del servidor más uno. Con este paquete la conexión queda establecida y el cliente ya puede enviar la petición HTTP.
+
+![Lista de paquetes: SYN, SYN-ACK, ACK](imagenes/01_tcp_lista.png)
+
+---
+
+### 11.3 Resolución DNS
+
+Se generó con `dig @8.8.8.8 google.com` y `nslookup google.com 1.1.1.1`, y se filtró con `dns`.
+
+**Lista de paquetes DNS.** Se observan las consultas `Standard query` y sus respuestas `Standard query response`, enviadas al servidor público indicado en cada comando.
+
+**Detalle de la consulta DNS.** Se muestran desplegadas las capas del paquete:
+- **Ethernet II (capa 2):** MAC de origen y MAC de destino (el gateway).
+- **IPv4 (capa 3):** direcciones IP de origen y destino, con el protocolo 17 (UDP).
+- **UDP (capa 4):** puerto de origen efímero y puerto de destino 53. Al ser UDP, no hay handshake; la consulta es un único datagrama.
+- **DNS (capa 7):** identificador de transacción, el nombre consultado (`google.com`) y el tipo de registro solicitado (`A`).
+
+![Lista de paquetes DNS](imagenes/02_dns_lista.png)
+
+---
+
+### 11.4 HTTP frente a HTTPS
+
+#### 11.4.1 HTTP
+
+Se generó con `curl -v http://example.com` y se filtró con `http`.
+
+**Petición y respuesta HTTP.** Se observan la petición `GET / HTTP/1.1` y la respuesta `HTTP/1.1 200 OK`, ambas en texto plano.
+
+![Petición y respuesta HTTP](imagenes/01_tcp_lista.png)
+
+**Follow TCP Stream de HTTP.** Al seguir el flujo TCP se puede leer el contenido completo de la comunicación: las cabeceras de la petición, las de la respuesta y el HTML de la página. Esto demuestra que HTTP no protege la información.
+
+#### 11.4.2 HTTPS
+
+Se generó con `curl -v https://example.com` y se filtró con `tls`.
+
+**Handshake TLS.** Se observan los mensajes del establecimiento de la sesión segura: `Client Hello`, `Server Hello`, `Certificate` y el cambio a cifrado (`Change Cipher Spec`).
+
+
+**Detalle del Client Hello.** Se muestran desplegados `Transport Layer Security` y `Handshake Protocol`, donde aparecen la versión de TLS soportada por el cliente y la lista de suites de cifrado que ofrece al servidor.
+
+**Detalle del Server Hello y del certificado.** Se observan la suite de cifrado elegida por el servidor y el certificado que presenta para autenticarse.
+
+**Application Data.** Después del handshake, los paquetes aparecen como `Application Data`, cuyo contenido es ilegible.
+
+**Follow TCP Stream de HTTPS.** Al seguir el flujo TCP solo se obtiene texto ilegible, a diferencia de HTTP.
+
+**¿Por qué el contenido aparece cifrado?** Durante el handshake TLS, cliente y servidor acuerdan una suite de cifrado y derivan claves de sesión. Los datos posteriores viajan cifrados con esas claves, que solo conocen ambos extremos. Quien captura el tráfico puede ver los paquetes, pero no leer la petición ni la respuesta.
+
+![Handshake TLS 1](imagenes/03_tls_handshake.png)
+![Handshake TLS 2](imagenes/04_tls_handshake.png)
+![Handshake TLS 3](imagenes/05_tls_handshake.png)
+
+---
+
+### 11.5 ICMP
+
+Se generó con `ping -c 4 8.8.8.8` y se filtró con `icmp`.
+
+**Echo Request y Echo Reply.** Se observan cuatro pares de paquetes: cada `Echo (ping) request` enviado por la VM y su `Echo (ping) reply` recibido desde `8.8.8.8`.
+
+
+**Detalle de un Echo Request.** Se muestran desplegadas las capas del paquete:
+- **Ethernet II (capa 2):** MAC de origen y MAC de destino (el gateway).
+- **IPv4 (capa 3):** direcciones IP de origen y destino, TTL y protocolo 1 (ICMP). ICMP viaja directamente sobre IP, sin capa de transporte.
+- **ICMP:** tipo 8 (Echo request), código 0, identificador y número de secuencia.
+
+**Detalle de un Echo Reply.** Se muestra el tipo 0 (Echo reply) y los mismos identificador y número de secuencia de la petición, que permiten asociar cada respuesta con su petición.
+
+![Echo Request y Echo Reply](imagenes/06_icmp_lista.png)
+
+---
+
+### 11.6 Conclusiones
+
+- El **handshake TCP** establece la conexión con tres paquetes (SYN, SYN-ACK y ACK) y sincroniza los números de secuencia de ambos extremos.
+- **DNS** utiliza UDP en el puerto 53, con una consulta y una respuesta que devuelve el registro solicitado junto con su TTL.
+- **HTTP** expone el contenido en texto plano, mientras que **HTTPS** lo protege mediante un handshake TLS previo.
+- **ICMP** opera directamente sobre IP y permite verificar la conectividad mediante Echo Request y Echo Reply.
+- Los cuatro escenarios se encuentran en el archivo `captura_wireshark_202300694.pcapng`.
+
+## 12. Conclusiones
 
 La red implementada integra tres sistemas autónomos con topologías y protocolos de enrutamiento distintos, y logra conectividad completa entre ellos mediante eBGP. El uso de VLSM permitió aprovechar de manera eficiente cada bloque `/24`, ajustando el tamaño de cada subred a las necesidades reales de hosts y enlaces.
 
